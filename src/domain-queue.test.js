@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DomainRun, Website } from './models.js';
+import { DomainRun, QueueLock, Website } from './models.js';
 import { cancelDomainRun, domainQueueInternals, enqueueDomainRun } from './domain-queue.js';
 
 test('records useful first-snapshot and monitored-change history entries', () => {
@@ -33,17 +33,27 @@ test('records useful first-snapshot and monitored-change history entries', () =>
 
 test('enqueues only marked websites for a selected domain run', async (t) => {
   const originals = {
+    lockFindOneAndUpdate: QueueLock.findOneAndUpdate,
+    lockCreate: QueueLock.create,
+    lockDeleteOne: QueueLock.deleteOne,
     findOne: DomainRun.findOne,
     create: DomainRun.create,
     find: Website.find,
     updateMany: Website.updateMany
   };
   t.after(() => {
+    QueueLock.findOneAndUpdate = originals.lockFindOneAndUpdate;
+    QueueLock.create = originals.lockCreate;
+    QueueLock.deleteOne = originals.lockDeleteOne;
     DomainRun.findOne = originals.findOne;
     DomainRun.create = originals.create;
     Website.find = originals.find;
     Website.updateMany = originals.updateMany;
   });
+
+  QueueLock.findOneAndUpdate = async () => null;
+  QueueLock.create = async (lock) => lock;
+  QueueLock.deleteOne = async () => ({ deletedCount: 1 });
 
   const selectedIds = ['site-a', 'site-b'];
   let websiteFilter;

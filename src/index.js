@@ -78,7 +78,7 @@ async function deleteWebsiteChecks(filter) {
 }
 async function pauseWebsites(ids, reason) {
 	// Keep lastCheck so the previous result is still there after the website is resumed.
-	await Website.updateMany({ _id: { $in: ids } }, { $set: { active: false, pauseReason: String(reason || '').slice(0, 300), pausedAt: new Date() } });
+	await Website.updateMany({ _id: { $in: ids } }, { $set: { active: false, pauseReason: String(reason || '').slice(0, 300), pausedAt: new Date(), issueSheetNeedsSync: true } });
 	// Waiting/running checks are removed (not "cancelled") so a resumed website does not show a false "Cancelled" status.
 	await deleteWebsiteChecks({ website: { $in: ids }, status: { $in: ['pending', 'processing'] } });
 }
@@ -269,6 +269,7 @@ app.patch('/api/websites/:id', async (req, res, next) => {
 			await pauseWebsites([req.params.id], pauseReason);
 		} else if (req.body.active !== undefined) {
 			update.active = Boolean(req.body.active);
+			update.issueSheetNeedsSync = true;
 			if (update.active) { update.pauseReason = ''; update.pausedAt = null; }
 		}
 		const website = Object.keys(update).length ? await Website.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true }) : await Website.findById(req.params.id);
@@ -308,7 +309,7 @@ app.post('/api/websites/bulk-action', async (req, res, next) => {
 			if (!reason) return res.status(400).json({ error: 'A pause reason is required.' });
 			await pauseWebsites(ids, reason);
 		} else if (action === 'activate') {
-			await Website.updateMany({ _id: { $in: ids } }, { $set: { active: true, pauseReason: '', pausedAt: null } });
+			await Website.updateMany({ _id: { $in: ids } }, { $set: { active: true, pauseReason: '', pausedAt: null, issueSheetNeedsSync: true } });
 		} else if (action === 'delete') {
 			await migrateLegacyTrafficWebsites();
 			const domainRunIds = await Website.distinct('domainHosting.run', { _id: { $in: ids } });
@@ -721,7 +722,7 @@ app.get('/api/settings', async (_req, res, next) => { try { const values = Objec
 app.put('/api/settings', async (req, res, next) => { try { for (const [key, value] of Object.entries(req.body)) await Setting.findOneAndUpdate({ key }, { value: String(value) }, { upsert: true }); res.json(req.body); } catch (error) { next(error); } });
 app.use((error, _req, res, _next) => {
 	console.error(error);
-	const status = error.code === 11000 ? 409 : error.code === 'GOOGLE_AUTH_REVOKED' ? 400 : 500;
+	const status = error.code === 11000 || error.code === 'QUEUE_BUSY' ? 409 : error.code === 'GOOGLE_AUTH_REVOKED' ? 400 : 500;
 	res.status(status).json({
 		error: error.code === 11000 ? 'This website already exists.' : error.message,
 		...(error.code ? { code: error.code } : {})

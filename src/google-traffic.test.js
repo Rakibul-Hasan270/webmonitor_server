@@ -155,6 +155,31 @@ test('reads GA4 realtime active users for the selected property', async () => {
   }
 });
 
+test('times out when a Google API response body stalls', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (callback, _delay, ...args) => originalSetTimeout(callback, 1, ...args);
+  globalThis.fetch = async (_url, { signal }) => ({
+    ok: true,
+    json: () => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        const error = new Error('The operation was aborted.');
+        error.name = 'AbortError';
+        reject(error);
+      }, { once: true });
+    })
+  });
+  try {
+    await assert.rejects(
+      readRealtimeActiveUsers('property/123', 'access-token'),
+      /timed out after 20000ms/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setTimeout = originalSetTimeout;
+  }
+});
+
 test('reads the latest GA4 active-user count for each minute in the realtime window', async () => {
   const originalFetch = globalThis.fetch;
   let requestBody;

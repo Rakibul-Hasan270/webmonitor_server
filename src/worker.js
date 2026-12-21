@@ -9,12 +9,24 @@ import { claimNextTrafficCheck, completeTrafficCheck, enqueueDailyTrafficRun, fa
 import { inspectDomainHosting } from './domain-info.js';
 import { inspectGoogleTraffic, refreshGoogleRealtimeUsers } from './google-traffic.js';
 import { monitorWebsite } from './monitor.js';
-import { queueTrafficReportToSheet, syncDomainHostingToSheet, syncPendingSheetRows, syncPendingTrafficSheetRows } from './google-sheets.js';
+import { queueTrafficReportToSheet, syncDomainHostingToSheet, syncPendingIssueSheetUpdates, syncPendingSheetRows, syncPendingTrafficSheetRows } from './google-sheets.js';
 import { missingDomainExpiryEmailConfig, sendDueDomainExpiryReminders } from './domain-expiry-email.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let stopping = false;
 const workerId = `${os.hostname()}-${process.pid}`;
+function syncCompletedSiteCheck(websiteUrl) {
+	syncPendingSheetRows()
+		.then((result) => {
+			if (result.synced) console.log(`Synced ${result.synced} results to the Google Sheet after checking ${websiteUrl}.`);
+		})
+		.catch((error) => console.error(`Google Sheet sync failed after checking ${websiteUrl}; it will retry:`, error.message));
+	syncPendingIssueSheetUpdates()
+		.then((result) => {
+			if (result.synced) console.log(`Synced ${result.synced} issue report${result.synced === 1 ? '' : 's'} after checking ${websiteUrl}.`);
+		})
+		.catch((error) => console.error(`Google issue sheet sync failed after checking ${websiteUrl}; it will retry:`, error.message));
+}
 async function updateWorkerHeartbeat(status) {
 	await Setting.findOneAndUpdate(
 		{ key: `workerHeartbeat:${workerId}` },
@@ -119,8 +131,10 @@ async function loop(browser, slot) {
 			if (!saved) {
 				// The check was cancelled, paused or deleted while it was running, so its result is discarded.
 				console.log(`Worker ${slot} discarded the result for ${claimed.website.url} because the check was stopped.`);
-			} else console.log(`Worker ${slot} finished ${claimed.website.url}: ${result.overallStatus}`);
-			// The result is written to the Google Sheet by the sheet sync loop below, which also retries anything that failed.
+			} else {
+				console.log(`Worker ${slot} finished ${claimed.website.url}: ${result.overallStatus}`);
+				syncCompletedSiteCheck(claimed.website.url);
+			}
 			await maybeFinalizeRun(claimed.check.run);
 		} catch (error) {
 			const timedOut = limit.signal.aborted;
@@ -128,6 +142,7 @@ async function loop(browser, slot) {
 			try {
 				const outcome = await failCheck(claimed.check, error, { timedOut });
 				if (outcome.retry) console.log(`Worker ${slot} queued a retry for ${claimed.website.url}.`);
+				else if (outcome.result) syncCompletedSiteCheck(claimed.website.url);
 				await maybeFinalizeRun(claimed.check.run);
 			} catch (queueError) {
 				console.error(`Worker ${slot} could not save the failed check:`, queueError);
@@ -238,12 +253,17 @@ async function main() {
 	};
 	refreshRealtimeTraffic();
 	const realtimeTraffic = setInterval(refreshRealtimeTraffic, 60 * 1000);
-	// Results go to the sheet in batches and are retried until they are written, so a busy or unreachable Google API never drops an update.
-	const sheetSync = setInterval(() => {
+	// Site results and issue reports are retried until written, so temporary Google API failures do not drop updates.
+	const syncSiteCheckSheets = () => {
 		syncPendingSheetRows().then((result) => {
 			if (result.synced) console.log(`Synced ${result.synced} results to the Google Sheet.`);
 		}).catch((error) => console.error('Google Sheet sync failed, will retry:', error.message));
-	}, 5000);
+		syncPendingIssueSheetUpdates().then((result) => {
+			if (result.synced) console.log(`Synced ${result.synced} pending issue report${result.synced === 1 ? '' : 's'}.`);
+		}).catch((error) => console.error('Google issue sheet sync failed, will retry:', error.message));
+	};
+	syncSiteCheckSheets();
+	const sheetSync = setInterval(syncSiteCheckSheets, 5000);
 	let trafficSheetSyncing = false;
 	const syncTrafficSheetQueue = async () => {
 		if (trafficSheetSyncing) return;

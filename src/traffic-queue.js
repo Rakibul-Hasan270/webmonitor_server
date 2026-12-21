@@ -1,6 +1,7 @@
 import { Setting, TrafficRun, TrafficSheetSync, TrafficWebsite, Website } from './models.js';
 import { config } from './config.js';
 import { inspectGoogleTraffic, latestTrafficUpdate, searchConsoleDateRange, trafficDateRange } from './google-traffic.js';
+import { withQueueLock } from './queue-lock.js';
 
 export async function migrateLegacyTrafficWebsites() {
   const migrationKey = 'trafficWebsiteCollectionMigrationV1';
@@ -52,7 +53,11 @@ export async function migrateLegacyTrafficWebsites() {
   return operations.length;
 }
 
-export async function enqueueTrafficRun(now = new Date(), customRanges = null, websiteIds = null) {
+export function enqueueTrafficRun(now = new Date(), customRanges = null, websiteIds = null) {
+  return withQueueLock('traffic-check-enqueue', () => enqueueTrafficRunLocked(now, customRanges, websiteIds));
+}
+
+async function enqueueTrafficRunLocked(now, customRanges, websiteIds) {
   await migrateLegacyTrafficWebsites();
   const activeRun = await TrafficRun.findOne({ status: 'running' }).sort({ startedAt: -1 }).lean();
   if (activeRun) return { created: false, reason: 'A Traffic Check is already running.', run: activeRun };

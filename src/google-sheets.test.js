@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { config } from './config.js';
 import { Setting, TrafficSheetSync, Website } from './models.js';
-import { createGoogleAuthorizationUrl, createIssueResultsSheet, createResultsSheet, disableGoogleSheetSync, exchangeGoogleAuthorizationCode, formatGoogleSheetStatus, queueTrafficReportToSheet, syncDomainHostingToSheet, syncDomainResultsToSheet, syncIssueCategoryToSheet, syncPendingTrafficSheetRows, syncWebsiteStatusToSheet } from './google-sheets.js';
+import { createGoogleAuthorizationUrl, createIssueResultsSheet, createResultsSheet, disableGoogleSheetSync, exchangeGoogleAuthorizationCode, formatGoogleSheetStatus, queueTrafficReportToSheet, syncDomainHostingToSheet, syncDomainResultsToSheet, syncIssueCategoryToSheet, syncPendingIssueSheetUpdates, syncPendingTrafficSheetRows, syncWebsiteStatusToSheet } from './google-sheets.js';
 
 const homepage = { statusCode: 200, sslValid: true, blank: false, timedOut: false };
 
@@ -71,6 +71,7 @@ test('creates a results sheet and updates completed check rows', async () => {
   const previousFindOneAndUpdate = Setting.findOneAndUpdate;
   const previousDeleteMany = Setting.deleteMany;
   const previousWebsiteFind = Website.find;
+  const previousWebsiteBulkWrite = Website.bulkWrite;
   const previousTrafficSheetSync = {
     findOneAndUpdate: TrafficSheetSync.findOneAndUpdate,
     deleteMany: TrafficSheetSync.deleteMany,
@@ -116,12 +117,27 @@ test('creates a results sheet and updates completed check rows', async () => {
   config.defaultTimezone = 'UTC';
   Setting.findOneAndUpdate = async (filter, update) => storedSettings.set(filter.key, update.value);
   Setting.find = () => ({ lean: async () => [...storedSettings].map(([key, value]) => ({ key, value })) });
-  Website.find = () => ({
+  Website.find = (filter) => ({
     populate() { return this; },
     sort() { return this; },
     limit() { return this; },
-    lean: async () => domainRowsForSync
+    lean: async () => filter?.$or
+      ? domainRowsForSync.filter((website) => website.issueSheetNeedsSync
+        || String(website.lastCheck?._id || website.lastCheck) !== String(website.issueSheetSyncedCheck?._id || website.issueSheetSyncedCheck))
+      : domainRowsForSync
   });
+  Website.bulkWrite = async (operations) => {
+    let modifiedCount = 0;
+    for (const { updateOne } of operations) {
+      const website = domainRowsForSync.find((item) => String(item._id) === String(updateOne.filter._id));
+      if (website && String(website.lastCheck?._id || website.lastCheck) === String(updateOne.filter.lastCheck)) {
+        website.issueSheetSyncedCheck = website.lastCheck;
+        website.issueSheetNeedsSync = false;
+        modifiedCount += 1;
+      }
+    }
+    return { modifiedCount };
+  };
   Setting.deleteMany = async ({ key }) => {
     for (const settingKey of key.$in) storedSettings.delete(settingKey);
   };
@@ -732,22 +748,25 @@ test('creates a results sheet and updates completed check rows', async () => {
 
     domainRowsForSync = [
       {
+        _id: 'news-site',
         name: 'News Site',
         url: 'https://news.example',
         active: true,
         sortOrder: 0,
         lastCheck: {
+          _id: 'news-check-1',
           status: 'critical',
           finishedAt: '2026-12-13T10:00:00.000Z',
           issues: ['Desktop News: Not found.', 'Mobile Contact: HTTP 404.']
         }
       },
       {
+        _id: 'paused-site',
         name: 'Paused Site',
         url: 'https://paused.example',
         active: false,
         sortOrder: 1,
-        lastCheck: { status: 'warning', issues: ['Desktop News: Not found.'] }
+        lastCheck: { _id: 'paused-check-1', status: 'warning', issues: ['Desktop News: Not found.'] }
       }
     ];
     const issueSheet = await createIssueResultsSheet();
@@ -776,7 +795,7 @@ test('creates a results sheet and updates completed check rows', async () => {
       sheetClears.filter((url) => url.includes('created-issue-sheet/values/')).length - issueClearsBeforeMigration,
       4
     );
-    assert.equal(storedSettings.get('googleSheets:issueSheetSchemaVersion'), '2');
+    assert.equal(storedSettings.get('googleSheets:issueSheetSchemaVersion'), '3');
     assert.ok(findSheetWrite(({ url, body }) =>
       url.includes('created-issue-sheet/values/')
       && url.includes("'Contact'")
@@ -791,6 +810,38 @@ test('creates a results sheet and updates completed check rows', async () => {
       && body.values.length === 1
       && body.values[0][0] === 'Website URL'
     ));
+    const previousCheck = {
+      _id: 'news-check-1',
+      status: 'critical',
+      issues: ['Desktop News: Not found.', 'Mobile Contact: HTTP 404.']
+    };
+    domainRowsForSync = [{
+      _id: 'news-site',
+      name: 'News Site',
+      url: 'https://news.example',
+      active: true,
+      sortOrder: 0,
+      issueSheetSyncedCheck: previousCheck,
+      lastCheck: {
+        _id: 'news-check-2',
+        status: 'warning',
+        finishedAt: '2026-12-14T10:00:00.000Z',
+        issues: ['Mobile Contact: HTTP 500.']
+      }
+    }];
+    const issueRowsBeforeCheckSync = sheetWrites.filter(({ url }) => url.includes('created-issue-sheet/values/')).length;
+    const pendingIssueSync = await syncPendingIssueSheetUpdates();
+    assert.deepEqual(pendingIssueSync, { synced: 1, categories: ['News', 'Contact'] });
+    assert.equal(domainRowsForSync[0].issueSheetSyncedCheck, domainRowsForSync[0].lastCheck);
+    const updatedIssueWrites = sheetWrites.filter(({ url }) => url.includes('created-issue-sheet/values/')).slice(issueRowsBeforeCheckSync);
+    const newsTabWrites = updatedIssueWrites.filter(({ url }) => url.includes("'News'"));
+    const contactTabWrites = updatedIssueWrites.filter(({ url }) => url.includes("'Contact'"));
+    assert.ok(newsTabWrites.length);
+    assert.deepEqual(newsTabWrites[newsTabWrites.length - 1].body.values, [
+      ['Website URL', 'Check Status', 'Issue Details', 'Last Checked']
+    ]);
+    assert.ok(contactTabWrites.some(({ body }) => body.values[1]?.[2] === 'Mobile Contact: HTTP 500.'));
+    assert.notEqual(previousCheck, domainRowsForSync[0].lastCheck);
     await assert.rejects(createResultsSheet([{
       name: 'Example',
       url: 'https://example.com',
@@ -819,6 +870,7 @@ test('creates a results sheet and updates completed check rows', async () => {
     Setting.findOneAndUpdate = previousFindOneAndUpdate;
     Setting.deleteMany = previousDeleteMany;
     Website.find = previousWebsiteFind;
+    Website.bulkWrite = previousWebsiteBulkWrite;
     TrafficSheetSync.findOneAndUpdate = previousTrafficSheetSync.findOneAndUpdate;
     TrafficSheetSync.deleteMany = previousTrafficSheetSync.deleteMany;
     TrafficSheetSync.updateMany = previousTrafficSheetSync.updateMany;

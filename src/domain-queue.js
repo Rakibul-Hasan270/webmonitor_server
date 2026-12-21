@@ -1,5 +1,6 @@
 import { DomainRun, Website } from './models.js';
 import { config } from './config.js';
+import { withQueueLock } from './queue-lock.js';
 
 function domainChanges(previous, current) {
 	if (!previous) return ['Initial public lookup recorded'];
@@ -40,7 +41,11 @@ function domainChanges(previous, current) {
 	});
 }
 
-export async function enqueueDomainRun({ websiteIds = null } = {}) {
+export function enqueueDomainRun(options = {}) {
+	return withQueueLock('domain-check-enqueue', () => enqueueDomainRunLocked(options));
+}
+
+async function enqueueDomainRunLocked({ websiteIds = null } = {}) {
 	const activeRun = await DomainRun.findOne({ status: 'running' }).sort({ startedAt: -1 }).lean();
 	if (activeRun) return { created: false, reason: 'A Domain & Hosting check is already running.', run: activeRun };
 

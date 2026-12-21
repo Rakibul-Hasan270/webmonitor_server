@@ -2,8 +2,13 @@ import os from 'node:os';
 import { Check, Run, Website } from './models.js';
 import { config } from './config.js';
 import { pausedKeySet, planLastCheckUpdate } from './check-options.js';
+import { withQueueLock } from './queue-lock.js';
 
-export async function enqueueRun({ websiteIds = null } = {}) {
+export function enqueueRun(options = {}) {
+	return withQueueLock('site-check-enqueue', () => enqueueRunLocked(options));
+}
+
+async function enqueueRunLocked({ websiteIds = null } = {}) {
 	const filter = { active: true, ...(websiteIds?.length ? { _id: { $in: websiteIds } } : {}) };
 	const websites = await Website.find(filter).limit(config.maxWebsites).lean();
 	if (!websites.length) return { created: false, empty: !websiteIds?.length, reason: websiteIds?.length ? 'No selected websites are available to check.' : 'No active websites are available.' };
@@ -116,7 +121,7 @@ export async function reconcileLastCheck(websiteId) {
 	if (!plan) return false;
 	await Check.updateOne({ _id: check._id }, { $set: plan });
 	// The Google Sheet row is written again because the result changed.
-	await Website.updateOne({ _id: websiteId, lastCheck: check._id }, { $set: { sheetSyncedCheck: null } });
+	await Website.updateOne({ _id: websiteId, lastCheck: check._id }, { $set: { sheetSyncedCheck: null, issueSheetNeedsSync: true } });
 	return true;
 }
 const shortReason = (error) => String(error?.message || error || 'Unknown error').split('\n')[0].replace(/\s+/g, ' ').slice(0, 220);

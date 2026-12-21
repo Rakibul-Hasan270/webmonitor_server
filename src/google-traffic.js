@@ -14,6 +14,7 @@ async function googleRequest(url, token, options = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
     let response;
+    let data;
     try {
       response = await fetch(url, {
         ...options,
@@ -24,15 +25,21 @@ async function googleRequest(url, token, options = {}) {
           ...options.headers
         }
       });
+      data = await response.json().catch((error) => {
+        if (controller.signal.aborted) throw error;
+        return {};
+      });
     } catch (error) {
-      if (attempt >= maxAttempts) throw new Error(`Google API request failed: ${error.message}`);
+      const reason = controller.signal.aborted
+        ? `request timed out after ${requestTimeoutMs}ms`
+        : error.message;
+      if (attempt >= maxAttempts) throw new Error(`Google API request failed: ${reason}`);
       await wait(500 * 2 ** (attempt - 1));
       continue;
     } finally {
       clearTimeout(timeout);
     }
 
-    const data = await response.json().catch(() => ({}));
     if (response.ok) return data;
     if (retryableStatuses.has(response.status) && attempt < maxAttempts) {
       const retryAfter = Number(response.headers?.get?.('retry-after'));

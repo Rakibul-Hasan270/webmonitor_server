@@ -1,12 +1,12 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { config } from './config.js';
 import { Check, Setting, TrafficSheetSync, TrafficWebsite, Website } from './models.js';
-import { SITE_ISSUE_CATEGORIES, SITE_ISSUE_SHEET_HEADERS, siteIssueRows } from './site-issues.js';
+import { SITE_ISSUE_CATEGORIES, SITE_ISSUE_SHEET_HEADERS, changedSiteIssueCategories, siteIssueRows } from './site-issues.js';
 import { normalizeUrl } from './utils.js';
 
 const tokenUrl = 'https://oauth2.googleapis.com/token';
 const sheetsApi = 'https://sheets.googleapis.com/v4/spreadsheets';
-const issueSheetSchemaVersion = '2';
+const issueSheetSchemaVersion = '3';
 let cachedAccessToken;
 
 function encryptionKey() {
@@ -937,7 +937,7 @@ async function writeIssueCategoryRows(spreadsheetId, category, websites, token) 
 
 export async function createIssueResultsSheet() {
   const { values, token } = await connectedAccount();
-  const websites = await Website.find({ active: true })
+  const websites = await Website.find()
     .sort({ sortOrder: 1, _id: 1 })
     .populate('lastCheck')
     .lean();
@@ -984,6 +984,16 @@ export async function createIssueResultsSheet() {
       issueSheetSchemaVersion,
       issueSyncError: ''
     });
+    const checkedWebsites = websites.filter((website) => website.lastCheck).map((website) => {
+      const checkId = website.lastCheck._id || website.lastCheck;
+      return {
+        updateOne: {
+          filter: { _id: website._id, lastCheck: checkId },
+          update: { $set: { issueSheetSyncedCheck: checkId, issueSheetNeedsSync: false } }
+        }
+      };
+    });
+    if (checkedWebsites.length) await Website.bulkWrite(checkedWebsites, { ordered: false });
   } catch (error) {
     await saveSettings({ issueSyncError: error.message });
     throw error;
@@ -1024,6 +1034,77 @@ export async function syncIssueCategoryToSheet(category) {
   } catch (error) {
     await saveSettings({ issueSyncError: error.message });
     throw error;
+  }
+}
+
+const pendingIssueSheetFilter = {
+  lastCheck: { $ne: null },
+  $or: [
+    { issueSheetNeedsSync: true },
+    { $expr: { $ne: ['$lastCheck', '$issueSheetSyncedCheck'] } }
+  ]
+};
+let issueSheetSyncRunning = false;
+
+export async function syncPendingIssueSheetUpdates({ batchSize = 100 } = {}) {
+  if (issueSheetSyncRunning) return { synced: 0, busy: true };
+  issueSheetSyncRunning = true;
+  try {
+    const values = await readSettings();
+    if (!values.issueSpreadsheetId || !values.refreshToken) return { synced: 0 };
+
+    const needsFullSync = values.issueSheetSchemaVersion !== issueSheetSchemaVersion;
+    const pending = await Website.find(pendingIssueSheetFilter)
+      .sort({ sortOrder: 1, _id: 1 })
+      .limit(batchSize)
+      .populate('lastCheck')
+      .populate('issueSheetSyncedCheck')
+      .lean();
+    if (!pending.length && !needsFullSync) return { synced: 0 };
+
+    const categories = needsFullSync
+      ? [...SITE_ISSUE_CATEGORIES]
+      : [...new Set(pending.flatMap((website) =>
+        [...changedSiteIssueCategories(website.issueSheetSyncedCheck, website.lastCheck)]
+      ))];
+
+    let spreadsheetUrl = values.issueSpreadsheetUrl;
+    if (categories.length) {
+      const websites = await Website.find({ active: true })
+        .sort({ sortOrder: 1, _id: 1 })
+        .populate('lastCheck')
+        .lean();
+      const token = await accessToken(decryptSecret(values.refreshToken));
+      for (const category of categories) {
+        const result = await writeIssueCategoryRows(values.issueSpreadsheetId, category, websites, token);
+        spreadsheetUrl = result.spreadsheetUrl;
+      }
+      await saveSettings({
+        issueSpreadsheetUrl: spreadsheetUrl,
+        lastIssueSpreadsheetUrl: spreadsheetUrl,
+        issueLastSyncAt: new Date().toISOString(),
+        issueLastCategory: categories.length === SITE_ISSUE_CATEGORIES.length ? 'All categories' : categories.join(', '),
+        issueSheetSchemaVersion,
+        issueSyncError: ''
+      });
+    }
+
+    const updates = pending.filter((website) => website.lastCheck).map((website) => {
+      const checkId = website.lastCheck._id || website.lastCheck;
+      return {
+        updateOne: {
+          filter: { _id: website._id, lastCheck: checkId },
+          update: { $set: { issueSheetSyncedCheck: checkId, issueSheetNeedsSync: false } }
+        }
+      };
+    });
+    if (updates.length) await Website.bulkWrite(updates, { ordered: false });
+    return { synced: updates.length, categories };
+  } catch (error) {
+    await saveSettings({ issueSyncError: error.message });
+    throw error;
+  } finally {
+    issueSheetSyncRunning = false;
   }
 }
 

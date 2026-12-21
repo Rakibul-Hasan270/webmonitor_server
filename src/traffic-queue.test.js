@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Setting, TrafficRun, TrafficSheetSync, TrafficWebsite, Website } from './models.js';
+import { QueueLock, Setting, TrafficRun, TrafficSheetSync, TrafficWebsite, Website } from './models.js';
 import { cancelTrafficRun, claimNextTrafficCheck, completeTrafficCheck, deleteTrafficWebsites, enqueueDailyTrafficRun, enqueueTrafficRun, migrateLegacyTrafficWebsites } from './traffic-queue.js';
 
 test('queues selected active websites with either traffic source mapped', async (t) => {
   const originals = {
+    lockFindOneAndUpdate: QueueLock.findOneAndUpdate,
+    lockCreate: QueueLock.create,
+    lockDeleteOne: QueueLock.deleteOne,
     settingFindOne: Setting.findOne,
     findOne: TrafficRun.findOne,
     create: TrafficRun.create,
@@ -12,12 +15,19 @@ test('queues selected active websites with either traffic source mapped', async 
     updateMany: TrafficWebsite.updateMany
   };
   t.after(() => {
+    QueueLock.findOneAndUpdate = originals.lockFindOneAndUpdate;
+    QueueLock.create = originals.lockCreate;
+    QueueLock.deleteOne = originals.lockDeleteOne;
     Setting.findOne = originals.settingFindOne;
     TrafficRun.findOne = originals.findOne;
     TrafficRun.create = originals.create;
     TrafficWebsite.find = originals.find;
     TrafficWebsite.updateMany = originals.updateMany;
   });
+
+  QueueLock.findOneAndUpdate = async () => null;
+  QueueLock.create = async (lock) => lock;
+  QueueLock.deleteOne = async () => ({ deletedCount: 1 });
 
   let websiteFilter;
   let runInput;
@@ -66,6 +76,9 @@ test('queues selected active websites with either traffic source mapped', async 
 
 test('queues at most one automatic Traffic Check per local date', async (t) => {
   const originals = {
+    lockFindOneAndUpdate: QueueLock.findOneAndUpdate,
+    lockCreate: QueueLock.create,
+    lockDeleteOne: QueueLock.deleteOne,
     settingFindOne: Setting.findOne,
     settingFindOneAndUpdate: Setting.findOneAndUpdate,
     trafficFindOne: TrafficRun.findOne,
@@ -74,6 +87,9 @@ test('queues at most one automatic Traffic Check per local date', async (t) => {
     websiteUpdateMany: TrafficWebsite.updateMany
   };
   t.after(() => {
+    QueueLock.findOneAndUpdate = originals.lockFindOneAndUpdate;
+    QueueLock.create = originals.lockCreate;
+    QueueLock.deleteOne = originals.lockDeleteOne;
     Setting.findOne = originals.settingFindOne;
     Setting.findOneAndUpdate = originals.settingFindOneAndUpdate;
     TrafficRun.findOne = originals.trafficFindOne;
@@ -81,6 +97,10 @@ test('queues at most one automatic Traffic Check per local date', async (t) => {
     TrafficWebsite.find = originals.websiteFind;
     TrafficWebsite.updateMany = originals.websiteUpdateMany;
   });
+
+  QueueLock.findOneAndUpdate = async () => null;
+  QueueLock.create = async (lock) => lock;
+  QueueLock.deleteOne = async () => ({ deletedCount: 1 });
 
   let scheduledDate;
   let existingRunFilter;

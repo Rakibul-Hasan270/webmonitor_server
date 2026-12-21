@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { SITE_ISSUE_CATEGORIES, SITE_ISSUE_SHEET_HEADERS, categorizeSiteIssue, siteIssueRows } from './site-issues.js';
+import { SITE_ISSUE_CATEGORIES, SITE_ISSUE_SHEET_HEADERS, categorizeSiteIssue, changedSiteIssueCategories, siteIssueRows } from './site-issues.js';
 
 test('categorizes Site Check issues into the dashboard filter groups', () => {
   assert.deepEqual(SITE_ISSUE_CATEGORIES, [
@@ -14,6 +14,18 @@ test('categorizes Site Check issues into the dashboard filter groups', () => {
   assert.equal(categorizeSiteIssue('Mobile News: Not added.'), 'News');
   assert.equal(categorizeSiteIssue('Desktop Contact: HTTP 404.'), 'Contact');
   assert.equal(categorizeSiteIssue('An unrelated warning.'), null);
+});
+
+test('finds issue tabs affected by a new result, including categories that should be cleared', () => {
+  assert.deepEqual([...changedSiteIssueCategories(
+    { issues: ['Desktop News: Not found.', 'Desktop Contact: HTTP 404.'] },
+    { issues: ['Desktop Contact: HTTP 404.'] }
+  )], ['News', 'Contact']);
+  assert.deepEqual([...changedSiteIssueCategories(
+    { issues: ['Desktop News: Not found.'] },
+    { issues: ['Desktop News: HTTP 404.'] }
+  )], ['News']);
+  assert.deepEqual([...changedSiteIssueCategories({ issues: [] }, { issues: ['Unrelated warning.'] })], []);
 });
 
 test('builds ordered category rows, combines duplicate issues, and excludes paused or resolved sites', () => {

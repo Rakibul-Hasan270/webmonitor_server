@@ -21,6 +21,15 @@ export function categorizeSiteIssue(issue) {
   return null;
 }
 
+export function changedSiteIssueCategories(previousCheck, nextCheck) {
+  const categories = new Set();
+  for (const issue of [...(previousCheck?.issues || []), ...(nextCheck?.issues || [])]) {
+    const category = categorizeSiteIssue(issue);
+    if (category) categories.add(category);
+  }
+  return categories;
+}
+
 export function siteIssueRows(websites, category) {
   if (!SITE_ISSUE_CATEGORIES.includes(category)) throw new Error('Choose a valid Site Check issue category.');
 

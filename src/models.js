@@ -69,7 +69,10 @@ const websiteSchema = new mongoose.Schema({
   sortOrder: { type: Number, index: true },
   lastCheck: { type: mongoose.Schema.Types.ObjectId, ref: 'Check', default: null },
   // The check whose result is already written to the Google Sheet. A website is waiting to be synced while this differs from lastCheck.
-  sheetSyncedCheck: { type: mongoose.Schema.Types.ObjectId, ref: 'Check', default: null }
+  sheetSyncedCheck: { type: mongoose.Schema.Types.ObjectId, ref: 'Check', default: null },
+  // The check whose issues are already reflected in the independent issue spreadsheet.
+  issueSheetSyncedCheck: { type: mongoose.Schema.Types.ObjectId, ref: 'Check', default: null },
+  issueSheetNeedsSync: { type: Boolean, default: false }
 }, { timestamps: true });
 
 const checkSchema = new mongoose.Schema({
@@ -109,6 +112,12 @@ const runSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 const settingSchema = new mongoose.Schema({ key: { type: String, unique: true }, value: String }, { timestamps: true });
+
+const queueLockSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  owner: { type: String, required: true },
+  expiresAt: { type: Date, required: true }
+}, { versionKey: false });
 
 const domainRunSchema = new mongoose.Schema({
   status: { type: String, enum: ['running', 'completed', 'cancelled'], default: 'running', index: true },
@@ -185,6 +194,7 @@ export const TrafficWebsite = mongoose.model('TrafficWebsite', trafficWebsiteSch
 export const Check = mongoose.model('Check', checkSchema);
 export const Run = mongoose.model('Run', runSchema);
 export const Setting = mongoose.model('Setting', settingSchema);
+export const QueueLock = mongoose.model('QueueLock', queueLockSchema);
 export const DomainRun = mongoose.model('DomainRun', domainRunSchema);
 export const TrafficRun = mongoose.model('TrafficRun', trafficRunSchema);
 export const TrafficSheetSync = mongoose.model('TrafficSheetSync', trafficSheetSyncSchema, 'traffic_sheet_syncs');
