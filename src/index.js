@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readGoogleSheetCsv, readGoogleSheetWorkbook, readUploadedSpreadsheet } from './spreadsheet-import.js';
 import { connectDatabase } from './db.js';
 import { config } from './config.js';
-import { Check, DomainRun, Run, Setting, TrafficRun, TrafficWebsite, Website } from './models.js';
+import { Check, CpanelRepairConnector, DomainRun, Run, Setting, TrafficRun, TrafficWebsite, Website } from './models.js';
 import { cancelRun, enqueueRun, maybeFinalizeRun, reconcileLastCheck, runDetails } from './queue.js';
 import { cancelDomainRun, enqueueDomainRun, reconcileDomainRuns } from './domain-queue.js';
 import { cancelTrafficRun, deleteTrafficWebsites, enqueueTrafficRun, migrateLegacyTrafficWebsites, reconcileTrafficRuns } from './traffic-queue.js';
@@ -15,6 +15,7 @@ import { analyticsDateRangeError, discoverGoogleTrafficProperties, inspectGoogle
 import { buildCheckPauseUpdate } from './check-options.js';
 import { countHealthyWebsites, countOpenPriorityChecks, latestCheckPerWebsite, nameFromUrl, normalizeUrl, parseBulkText, summarizeWebsiteProgress, toCsv } from './utils.js';
 import { createGoogleAuthorizationUrl, createIssueResultsSheet, createResultsSheet, disableGoogleSheetSync, exchangeGoogleAuthorizationCode, googleSheetsStatus, pendingSheetRowCount, queueTrafficReportToSheet, syncDomainHostingToSheet, syncDomainResultsToSheet, syncIssueCategoryToSheet, syncPendingSheetRows } from './google-sheets.js';
+import { encryptCpanelToken, inspectCpanelAccount, isValidCpanelUsername, validateCpanelConnectorSettings } from './cpanel-connector.js';
 
 const app = express(); const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 app.use(cors({ origin: config.clientOrigin })); app.use(express.json({ limit: '2mb' }));
@@ -129,6 +130,65 @@ app.get('/', (_req, res) => res.json({ service: 'web-monitor-api', status: 'onli
 app.post('/api/auth/login', (req, res) => { if (req.body.username !== config.adminUser || req.body.password !== config.adminPassword) return res.status(401).json({ error: 'Invalid credentials.' }); res.json({ token: jwt.sign({ username: config.adminUser }, config.jwtSecret, { expiresIn: '10h' }) }); });
 app.use('/api', auth);
 app.get('/api/google-sheets/status', async (_req, res, next) => { try { res.json(await googleSheetsStatus()); } catch (error) { next(error); } });
+app.get('/api/repair/connectors/status', async (_req, res, next) => {
+	try {
+		const connector = validateCpanelConnectorSettings();
+		const accountCount = connector.configured ? await CpanelRepairConnector.countDocuments() : 0;
+		res.json({
+			configured: connector.configured,
+			message: connector.message || '',
+			accountCount,
+			servers: connector.configured ? connector.servers.map(({ id, label }) => ({ id, label })) : []
+		});
+	} catch (error) { next(error); }
+});
+app.get('/api/repair/connectors', async (_req, res, next) => {
+	try {
+		const connector = validateCpanelConnectorSettings();
+		if (!connector.configured) return res.json({ connectors: [] });
+		const serverLabels = new Map(connector.servers.map(({ id, label }) => [id, label]));
+		const accounts = await CpanelRepairConnector.find()
+			.select('serverId username mainDomain domains checkedAt createdAt updatedAt')
+			.sort({ serverId: 1, username: 1 })
+			.lean();
+		res.json({ connectors: accounts.map((account) => ({ ...account, serverLabel: serverLabels.get(account.serverId) || account.serverId })) });
+	} catch (error) { next(error); }
+});
+app.post('/api/repair/connectors', async (req, res, next) => {
+	try {
+		const serverId = String(req.body?.serverId || '').trim().toLowerCase();
+		const username = String(req.body?.username || '').trim().toLowerCase();
+		const token = String(req.body?.apiToken || '').trim();
+		if (!isValidCpanelUsername(username)) return res.status(400).json({ error: 'Enter a valid cPanel username.' });
+		const connector = validateCpanelConnectorSettings();
+		if (!connector.configured) {
+			const error = new Error(connector.message);
+			error.statusCode = 503;
+			throw error;
+		}
+		const server = connector.servers.find((entry) => entry.id === serverId);
+		if (!server) return res.status(400).json({ error: 'Select a cPanel API server from the configured server list.' });
+		const account = await inspectCpanelAccount(serverId, username, token);
+		const encrypted = encryptCpanelToken(token, connector.key);
+		const saved = await CpanelRepairConnector.findOneAndUpdate(
+			{ serverId, username },
+			{ $set: { ...encrypted, ...account, serverId, checkedAt: new Date() } },
+			{ new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+		).select('serverId username mainDomain domains checkedAt createdAt updatedAt').lean();
+		res.status(201).json({ connector: { ...saved, serverLabel: server.label } });
+	} catch (error) { next(error); }
+});
+app.delete('/api/repair/connectors/:serverId/:username', async (req, res, next) => {
+	try {
+		const serverId = String(req.params.serverId || '').trim().toLowerCase();
+		const username = String(req.params.username || '').trim().toLowerCase();
+		if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(serverId)) return res.status(400).json({ error: 'Invalid cPanel API server id.' });
+		if (!isValidCpanelUsername(username)) return res.status(400).json({ error: 'Invalid cPanel username.' });
+		const result = await CpanelRepairConnector.deleteOne({ serverId, username });
+		if (!result.deletedCount) return res.status(404).json({ error: 'cPanel connector not found.' });
+		res.json({ ok: true });
+	} catch (error) { next(error); }
+});
 app.get('/api/google-sheets/oauth/url', (req, res, next) => {
 	try {
 		const state = jwt.sign({ purpose: 'google-sheets-oauth', username: req.user.username, nonce: randomBytes(16).toString('hex') }, config.jwtSecret, { expiresIn: '10m' });
@@ -722,7 +782,7 @@ app.get('/api/settings', async (_req, res, next) => { try { const values = Objec
 app.put('/api/settings', async (req, res, next) => { try { for (const [key, value] of Object.entries(req.body)) await Setting.findOneAndUpdate({ key }, { value: String(value) }, { upsert: true }); res.json(req.body); } catch (error) { next(error); } });
 app.use((error, _req, res, _next) => {
 	console.error(error);
-	const status = error.code === 11000 || error.code === 'QUEUE_BUSY' ? 409 : error.code === 'GOOGLE_AUTH_REVOKED' ? 400 : 500;
+	const status = Number.isInteger(error.statusCode) ? error.statusCode : error.code === 11000 || error.code === 'QUEUE_BUSY' ? 409 : error.code === 'GOOGLE_AUTH_REVOKED' ? 400 : 500;
 	res.status(status).json({
 		error: error.code === 11000 ? 'This website already exists.' : error.message,
 		...(error.code ? { code: error.code } : {})

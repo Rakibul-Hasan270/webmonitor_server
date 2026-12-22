@@ -32,6 +32,21 @@ If the React client is deployed separately, set `VITE_API_URL` in the client Ver
 
 Optional values can be copied from `.env.example` as needed. Set `MAX_WEBSITES` to at least `1000` in Vercel to allow larger inventories. `PORT` is not needed on Vercel; Vercel supplies the serverless request/response lifecycle. Do not paste `.env` values into chat or commit them.
 
+## Optional cPanel repair connectors
+
+The connector setup is per existing cPanel account; it does not require changing WHM ownership. Each cPanel account can be added from its website's Repair workspace using that account's cPanel API token. Multiple domains hosted by the same cPanel account share one connector.
+
+Configure these values in the **API server environment only** (local `server/.env` or the server project's Vercel environment variables):
+
+- `CPANEL_API_SERVERS`: a JSON array of trusted cPanel API servers. Each entry has a unique simple `id`, a UI `label`, and an `apiUrl`, for example `[{"id":"whm-one","label":"WHM One","apiUrl":"https://server.example.com:2083"},{"id":"whm-two","label":"WHM Two","apiUrl":"https://another-server.example.com:2083"}]`. Use each server's cPanel HTTPS API port `2083`, not WHM port `2087`; URLs must not include a path or credentials. The app only accepts IDs from this server-side list and never accepts API URLs from the browser.
+- `REPAIR_CREDENTIAL_ENCRYPTION_KEY`: a private 32-byte key represented by 64 hexadecimal characters. Generate one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Keep it stable and secret; changing it makes saved cPanel tokens unreadable.
+
+When upgrading from the previous single-server connector, keep its old `CPANEL_API_URL` set temporarily and include that same server once in `CPANEL_API_SERVERS`. On startup, existing saved accounts are assigned to that server and the old username-only database index is migrated. Remove `CPANEL_API_URL` after the migration succeeds.
+
+In the Repair workspace, select the WHM server that owns the account, then add that account's cPanel username and API token. Create each token while logged into that cPanel account (`Security` → `Manage API Tokens`). Use one token per cPanel account, not per hosted domain. The API server tests the token against `DomainInfo::list_domains`, encrypts it with AES-256-GCM before saving it in MongoDB, and never returns it to the client. A cPanel token has the API permissions of its account; treat it like a password and do not paste it into chat or logs.
+
+At this stage, connectors validate credentials and discover the account's primary, addon, parked, and subdomains. They do not read server error logs or execute repairs yet. The Repair workspace stays explicit about those limitations until diagnosis and specific approval-gated actions are implemented.
+
 ## Optional Google Sheets results
 
 Website entry and import (single website, bulk URLs, and Google Sheets import) continue to work without Google OAuth. To enable the optional private results sheet:

@@ -113,6 +113,18 @@ const runSchema = new mongoose.Schema({
 
 const settingSchema = new mongoose.Schema({ key: { type: String, unique: true }, value: String }, { timestamps: true });
 
+const cpanelRepairConnectorSchema = new mongoose.Schema({
+  serverId: { type: String, required: true, lowercase: true, trim: true, match: /^[a-z0-9][a-z0-9_-]{0,31}$/ },
+  username: { type: String, required: true, lowercase: true, trim: true, match: /^[a-z0-9_]{1,16}$/ },
+  tokenCiphertext: { type: String, required: true, select: false },
+  tokenIv: { type: String, required: true, select: false },
+  tokenAuthTag: { type: String, required: true, select: false },
+  mainDomain: { type: String, default: '' },
+  domains: { type: [String], default: [] },
+  checkedAt: { type: Date, default: Date.now }
+}, { timestamps: true });
+cpanelRepairConnectorSchema.index({ serverId: 1, username: 1 }, { unique: true });
+
 const queueLockSchema = new mongoose.Schema({
   _id: { type: String, required: true },
   owner: { type: String, required: true },
@@ -194,6 +206,7 @@ export const TrafficWebsite = mongoose.model('TrafficWebsite', trafficWebsiteSch
 export const Check = mongoose.model('Check', checkSchema);
 export const Run = mongoose.model('Run', runSchema);
 export const Setting = mongoose.model('Setting', settingSchema);
+export const CpanelRepairConnector = mongoose.model('CpanelRepairConnector', cpanelRepairConnectorSchema);
 export const QueueLock = mongoose.model('QueueLock', queueLockSchema);
 export const DomainRun = mongoose.model('DomainRun', domainRunSchema);
 export const TrafficRun = mongoose.model('TrafficRun', trafficRunSchema);

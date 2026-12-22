@@ -14,6 +14,11 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET || 'local-development-secret',
   adminUser: process.env.ADMIN_USER || 'admin',
   adminPassword: process.env.ADMIN_PASSWORD || 'change-this-password',
+  repairConnectors: {
+    cpanelApiServers: process.env.CPANEL_API_SERVERS || '',
+    legacyCpanelApiUrl: process.env.CPANEL_API_URL || '',
+    credentialEncryptionKey: process.env.REPAIR_CREDENTIAL_ENCRYPTION_KEY || ''
+  },
   maxWebsites: number('MAX_WEBSITES', 1000),
   workerConcurrency: Math.max(1, number('WORKER_CONCURRENCY', 2)),
   checkTimeoutMs: number('CHECK_TIMEOUT_MS', 30000),
